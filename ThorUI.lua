@@ -12,6 +12,7 @@ local Players = game:GetService('Players')
 local TweenService = game:GetService('TweenService')
 local UserInputService = game:GetService('UserInputService')
 local HttpService = game:GetService('HttpService')
+local TextService = game:GetService('TextService')
 local LocalPlayer = Players.LocalPlayer
 
 local ThorUI = {
@@ -690,6 +691,29 @@ local function label(text, size, color, bold, align)
     })
 end
 
+-- Ukur tinggi teks terbungkus secara deterministik (tanpa mengandalkan
+-- AutomaticSize, yang di sebagian executor/mobile menghasilkan tinggi 0
+-- untuk Frame tanpa layout sehingga konten tab tampak kosong).
+local function measureTextHeight(text, textSize, font, width)
+    text = tostring(text or '')
+    if text == '' then
+        return 0
+    end
+    width = math.max(width or 200, 40)
+    local ok, size = pcall(function()
+        return TextService:GetTextSize(text, textSize or 13, font or FONT, Vector2.new(width, 10000))
+    end)
+    if ok and size and size.Y and size.Y > 0 then
+        return math.ceil(size.Y)
+    end
+    local charsPerLine = math.max(math.floor(width / ((textSize or 13) * 0.52)), 8)
+    local lines = 0
+    for line in string.gmatch(text .. '\n', '(.-)\n') do
+        lines += math.max(1, math.ceil(#line / charsPerLine))
+    end
+    return lines * math.ceil((textSize or 13) * 1.35)
+end
+
 local function safeCallback(fn, ...)
     if type(fn) ~= 'function' then
         return
@@ -708,8 +732,11 @@ local function getGuiParent()
         return ThorUI._parent
     end
     local ok, gui = pcall(function()
-        if gethui then
-            return gethui()
+        if type(gethui) == 'function' then
+            local hui = gethui()
+            if hui then
+                return hui
+            end
         end
         return game:GetService('CoreGui')
     end)
@@ -719,11 +746,25 @@ local function getGuiParent()
     return LocalPlayer:WaitForChild('PlayerGui')
 end
 
+local function getGenEnv()
+    if type(getgenv) == 'function' then
+        local ok, env = pcall(getgenv)
+        if ok and type(env) == 'table' then
+            return env
+        end
+    end
+    return nil
+end
+
 -- Destroy previous instance on re-execute
-if getgenv and getgenv().ThorUIInstance then
-    pcall(function()
-        getgenv().ThorUIInstance:Destroy()
-    end)
+do
+    local env = getGenEnv()
+    if env and env.ThorUIInstance then
+        pcall(function()
+            env.ThorUIInstance:Destroy()
+        end)
+        env.ThorUIInstance = nil
+    end
 end
 
 -- Service key lewat HTTP generik: URL template dengan {key} dan {id}
@@ -762,7 +803,7 @@ local function makeHttpService(name, icon, verifyUrl, copyUrl)
                 Copy = function()
                     local url = copy or copyUrl
                     if url and setclipboard then
-                        setclipboard(string.gsub(url, '{id}', tostring(id or '')))
+                        pcall(setclipboard, string.gsub(url, '{id}', tostring(id or '')))
                     end
                 end,
             }
@@ -1294,9 +1335,13 @@ function ThorUI:CreateWindow(opts)
     if syn and syn.protect_gui then
         pcall(syn.protect_gui, gui)
     end
+    if not gui.Parent then
+        gui.Parent = LocalPlayer:WaitForChild('PlayerGui')
+    end
     Window.Gui = gui
-    if getgenv then
-        getgenv().ThorUIInstance = gui
+    local genEnv = getGenEnv()
+    if genEnv then
+        genEnv.ThorUIInstance = gui
     end
 
     local main = create('Frame', {
@@ -1816,8 +1861,9 @@ function ThorUI:CreateWindow(opts)
             end
         end
         gui:Destroy()
-        if getgenv and getgenv().ThorUIInstance == gui then
-            getgenv().ThorUIInstance = nil
+        local env = getGenEnv()
+        if env and env.ThorUIInstance == gui then
+            env.ThorUIInstance = nil
         end
     end
     function Window:SetToggleKey(key)
@@ -2279,6 +2325,20 @@ function ThorUI:CreateWindow(opts)
         }, { create('UIListLayout', { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
         local section =
             { Title = secOpts.Title, Frame = holder, Container = container, Opened = secOpts.Opened ~= false }
+        local function syncHolderHeight()
+            local contentH = 0
+            if section.Opened then
+                local layout = container:FindFirstChildOfClass('UIListLayout')
+                contentH = layout and layout.AbsoluteContentSize.Y or 0
+            end
+            holder.Size = UDim2.new(1, 0, 0, 30 + contentH)
+        end
+        section._syncHeight = syncHolderHeight
+        local containerLayout = container:FindFirstChildOfClass('UIListLayout')
+        if containerLayout then
+            containerLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(syncHolderHeight)
+        end
+        task.defer(syncHolderHeight)
         function section:Tab(tabOpts)
             tabOpts = tabOpts or {}
             tabOpts._container = container
@@ -2292,6 +2352,7 @@ function ThorUI:CreateWindow(opts)
             section.Opened = not section.Opened
             container.Visible = section.Opened
             chevron.Text = section.Opened and '▾' or '▸'
+            syncHolderHeight()
         end
         function section:Destroy()
             holder:Destroy()
@@ -2415,6 +2476,7 @@ function ThorUI:CreateWindow(opts)
             badgeLbl.Visible = text ~= nil and text ~= ''
         end
 
+        local pageLayout = create('UIListLayout', { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder })
         local page = create('ScrollingFrame', {
             Name = Tab.Title,
             BackgroundTransparency = 1,
@@ -2422,16 +2484,22 @@ function ThorUI:CreateWindow(opts)
             Position = UDim2.new(0, 14, 0, 12),
             Size = UDim2.new(1, -28, 1, -24),
             CanvasSize = UDim2.new(0, 0, 0, 0),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            AutomaticCanvasSize = Enum.AutomaticSize.None,
+            ScrollingEnabled = true,
             ScrollBarThickness = Window._scrollBarEnabled and 3 or 0,
             ScrollBarImageColor3 = Theme.Accent,
             ScrollBarImageTransparency = 0.4,
             Visible = false,
             Parent = content,
-        }, {
-            create('UIListLayout', { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }),
-            padding(0, 6, 0, 8),
-        })
+        }, { pageLayout })
+        -- CanvasSize manual dari AbsoluteContentSize: AutomaticCanvasSize +
+        -- UIPadding di ScrollingFrame terbukti membuat canvas 0 di mobile
+        -- sehingga elemen tab tidak tampil sama sekali.
+        local function syncCanvas()
+            page.CanvasSize = UDim2.new(0, 0, 0, pageLayout.AbsoluteContentSize.Y + 16)
+        end
+        pageLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(syncCanvas)
+        task.defer(syncCanvas)
 
         Tab.Button, Tab.Page, Tab.TitleLabel, Tab.IconLabel, Tab.Indicator = btn, page, nameLbl, iconLbl, indicator
         btn.MouseButton1Click:Connect(function()
@@ -2525,17 +2593,24 @@ function ThorUI:CreateWindow(opts)
         local function newCard(elOpts, minHeight)
             order += 1
             local cardStroke = stroke(Theme.Stroke, 0.5, 1)
+            -- Tinggi eksplisit, BUKAN AutomaticSize: rantai AutomaticSize
+            -- card -> inner (tanpa layout di inner) menghasilkan tinggi 0
+            -- di Roblox mobile/executor, konten tab jadi hitam kosong.
+            local textOffset0 = elOpts.Icon and 30 or 0
+            local reserve = Window.Width < 520 and 84 or 130
+            local textWidth = math.max(Window.Width - sidebarWidth - 28 - 28 - reserve - textOffset0, 90)
+            local descText = elOpts.Desc or elOpts.Description
+            local descHeight = descText and measureTextHeight(descText, 12, FONT, textWidth) or 0
+            local innerHeight = math.max(minHeight or 34, 20 + (descText and descHeight + 2 or 0))
             local card = create('Frame', {
                 BackgroundColor3 = Theme.Card,
-                Size = UDim2.new(1, 0, 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y,
+                Size = UDim2.new(1, 0, 0, innerHeight + 22),
                 LayoutOrder = order,
                 Parent = Tab._parent or page,
             }, { corner(11), cardStroke, padding(14, 14, 11, 11) })
             local inner = create('Frame', {
                 BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, minHeight or 34),
-                AutomaticSize = Enum.AutomaticSize.Y,
+                Size = UDim2.new(1, 0, 0, innerHeight),
                 Parent = card,
             })
             local textOffset = 0
@@ -2559,12 +2634,12 @@ function ThorUI:CreateWindow(opts)
             end
             local titleLbl2 = label(elOpts.Title or '', 14, Theme.Text, true)
             titleLbl2.Position = UDim2.new(0, textOffset, 0, 0)
-            titleLbl2.Size = UDim2.new(1, -130 - textOffset, 0, 20)
+            titleLbl2.Size = UDim2.new(1, -reserve - textOffset, 0, 20)
+            titleLbl2.TextTruncate = Enum.TextTruncate.AtEnd
             titleLbl2.Parent = inner
             local descLbl = label(elOpts.Desc or elOpts.Description or '', 12, Theme.Muted)
             descLbl.Position = UDim2.new(0, textOffset, 0, 20)
-            descLbl.Size = UDim2.new(1, -130 - textOffset, 0, 0)
-            descLbl.AutomaticSize = Enum.AutomaticSize.Y
+            descLbl.Size = UDim2.new(1, -reserve - textOffset, 0, descHeight)
             descLbl.TextWrapped = true
             descLbl.TextYAlignment = Enum.TextYAlignment.Top
             descLbl.Visible = (elOpts.Desc or elOpts.Description) ~= nil
@@ -2590,7 +2665,13 @@ function ThorUI:CreateWindow(opts)
                 _titleLabel = titleLbl2,
                 _descLabel = descLbl,
                 _stroke = cardStroke,
+                _baseInnerHeight = innerHeight,
             }
+            function el:_setInnerHeight(h)
+                h = math.max(h or innerHeight, 20)
+                inner.Size = UDim2.new(1, 0, 0, h)
+                card.Size = UDim2.new(1, 0, 0, h + 22)
+            end
             function el:SetTitle(t)
                 el.Title = t
                 titleLbl2.Text = localize(t)
@@ -2776,6 +2857,16 @@ function ThorUI:CreateWindow(opts)
                 Opened = secOpts.Opened ~= false,
                 SearchText = nil,
             }, { __index = delegateTo(container) })
+            local function syncSectionHeight()
+                local layout = container:FindFirstChildOfClass('UIListLayout')
+                local contentH = (section.Opened and layout) and layout.AbsoluteContentSize.Y or 0
+                holder.Size = UDim2.new(1, 0, 0, 36 + contentH + (secOpts.Box and 10 or 0))
+            end
+            local secLayout = container:FindFirstChildOfClass('UIListLayout')
+            if secLayout then
+                secLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(syncSectionHeight)
+            end
+            task.defer(syncSectionHeight)
             function section:SetTitle(newTitle)
                 section.Title = newTitle
                 t.Text = string.upper(newTitle)
@@ -2784,6 +2875,7 @@ function ThorUI:CreateWindow(opts)
                 section.Opened = not section.Opened
                 container.Visible = section.Opened
                 chevron.Text = section.Opened and '▾' or '▸'
+                syncSectionHeight()
             end
             function section:Destroy()
                 holder:Destroy()
@@ -2850,10 +2942,15 @@ function ThorUI:CreateWindow(opts)
             end
             setImage(pOpts.Image, pOpts.ImageSize)
             setThumbnail(pOpts.Thumbnail, pOpts.ThumbnailSize)
-            local bodyLbl = label(pOpts.Content or pOpts.Desc or '', 13, Theme.Muted)
+            local bodyText = pOpts.Content or pOpts.Desc or ''
+            local bodyWidth = math.max(
+                Window.Width - sidebarWidth - 28 - 28 - (pOpts.Thumbnail and ((pOpts.ThumbnailSize or 64) + 12) or 0),
+                90
+            )
+            local bodyHeight = measureTextHeight(bodyText, 13, FONT, bodyWidth)
+            local bodyLbl = label(bodyText, 13, Theme.Muted)
             bodyLbl.Position = UDim2.new(0, 0, 0, 22)
-            bodyLbl.Size = UDim2.new(1, pOpts.Thumbnail and -((pOpts.ThumbnailSize or 64) + 12) or 0, 0, 0)
-            bodyLbl.AutomaticSize = Enum.AutomaticSize.Y
+            bodyLbl.Size = UDim2.new(1, pOpts.Thumbnail and -((pOpts.ThumbnailSize or 64) + 12) or 0, 0, bodyHeight)
             bodyLbl.TextWrapped = true
             bodyLbl.TextYAlignment = Enum.TextYAlignment.Top
             bodyLbl.Parent = inner
@@ -2883,9 +2980,7 @@ function ThorUI:CreateWindow(opts)
                         SortOrder = Enum.SortOrder.LayoutOrder,
                     }),
                 })
-                task.defer(function()
-                    row.Position = UDim2.new(0, 0, 0, 30 + bodyLbl.AbsoluteSize.Y)
-                end)
+                row.Position = UDim2.new(0, 0, 0, 30 + bodyHeight)
                 for i, b in ipairs(pOpts.Buttons) do
                     local primary = b.Variant == 'Primary'
                     local pb = create('TextButton', {
@@ -2907,6 +3002,7 @@ function ThorUI:CreateWindow(opts)
                     end)
                 end
             end
+            el:_setInnerHeight(22 + bodyHeight + ((pOpts.Buttons and #pOpts.Buttons > 0) and 44 or 0))
             return el
         end
 
@@ -3153,7 +3249,7 @@ function ThorUI:CreateWindow(opts)
                 AutoButtonColor = false,
                 AnchorPoint = Vector2.new(1, 0),
                 Position = UDim2.new(1, 0, 0, 2),
-                Size = UDim2.new(0, 150, 0, 32),
+                Size = UDim2.new(0, math.min(150, math.max(Window.Width - sidebarWidth - 140, 96)), 0, 32),
                 Parent = inner,
             }, { corner(9), stroke(Theme.Stroke, 0.4, 1) })
             local btnLbl = label('', 13, Theme.Text, false, Enum.TextXAlignment.Left)
@@ -3261,11 +3357,15 @@ function ThorUI:CreateWindow(opts)
                         elseif el.AllowNone and el.Value == value then
                             el.Value = nil
                             list.Visible = false
+                            searchBox2.Visible = false
                             arrow.Text = '▾'
+                            el:_setInnerHeight(el._baseInnerHeight)
                         else
                             el.Value = value
                             list.Visible = false
+                            searchBox2.Visible = false
                             arrow.Text = '▾'
+                            el:_setInnerHeight(el._baseInnerHeight)
                         end
                         btnLbl.Text = displayText()
                         refreshOptions()
@@ -3295,10 +3395,18 @@ function ThorUI:CreateWindow(opts)
                 el.Values = values or {}
                 refreshOptions()
             end
+            local function syncDropdownHeight()
+                if list.Visible then
+                    el:_setInnerHeight(84 + #el.Values * 37)
+                else
+                    el:_setInnerHeight(el._baseInnerHeight)
+                end
+            end
             btn3.MouseButton1Click:Connect(function()
                 list.Visible = not list.Visible
                 searchBox2.Visible = list.Visible
                 arrow.Text = list.Visible and '▴' or '▾'
+                syncDropdownHeight()
             end)
             refreshOptions()
             if dOpts.Flag then
@@ -3315,7 +3423,8 @@ function ThorUI:CreateWindow(opts)
                 BackgroundColor3 = Theme.CardHover,
                 AnchorPoint = isTextarea and Vector2.new(0, 0) or Vector2.new(1, 0),
                 Position = isTextarea and UDim2.new(0, 0, 0, 44) or UDim2.new(1, 0, 0, 2),
-                Size = isTextarea and UDim2.new(1, 0, 0, 84) or UDim2.new(0, 170, 0, 32),
+                Size = isTextarea and UDim2.new(1, 0, 0, 84)
+                    or UDim2.new(0, math.min(170, math.max(Window.Width - sidebarWidth - 140, 96)), 0, 32),
                 Parent = inner,
             }, { corner(9), stroke(Theme.Stroke, 0.4, 1) })
             local box = create('TextBox', {
@@ -3374,6 +3483,9 @@ function ThorUI:CreateWindow(opts)
                 refreshCount()
             end)
             refreshCount()
+            if isTextarea then
+                el:_setInnerHeight(148)
+            end
             box.FocusLost:Connect(function()
                 local value = box.Text
                 if iOpts.Validator then
@@ -3520,6 +3632,9 @@ function ThorUI:CreateWindow(opts)
                 b.MouseButton1Click:Connect(function()
                     el:SetValue(col)
                     palette.Visible = false
+                    transpRow.Visible = false
+                    hsvRow.Visible = false
+                    el:_setInnerHeight(el._baseInnerHeight)
                 end)
             end
             local transpRow = create('Frame', {
@@ -3743,17 +3858,19 @@ function ThorUI:CreateWindow(opts)
                 palette.Visible = not palette.Visible
                 transpRow.Visible = palette.Visible
                 hsvRow.Visible = palette.Visible
+                el:_setInnerHeight(palette.Visible and 262 or el._baseInnerHeight)
             end)
             return el
         end
 
         function Tab:Code(codeOpts)
             local card, inner, el = newCard(codeOpts, 20)
+            local codeWidth = math.max(Window.Width - sidebarWidth - 28 - 28 - 24 - 70, 90)
+            local codeHeight = measureTextHeight(codeOpts.Code or '', 12, FONT_MONO, codeWidth)
             local holder = create('Frame', {
                 BackgroundColor3 = Theme.Background,
                 Position = UDim2.new(0, 0, 0, 26),
-                Size = UDim2.new(1, 0, 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y,
+                Size = UDim2.new(1, 0, 0, codeHeight + 20),
                 Parent = inner,
             }, { corner(9), stroke(Theme.Stroke, 0.5, 1), padding(12, 12, 10, 10) })
             local codeLbl = create('TextLabel', {
@@ -3766,10 +3883,10 @@ function ThorUI:CreateWindow(opts)
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextYAlignment = Enum.TextYAlignment.Top,
                 TextWrapped = true,
-                Size = UDim2.new(1, -70, 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y,
+                Size = UDim2.new(1, -70, 0, codeHeight),
                 Parent = holder,
             })
+            el:_setInnerHeight(26 + codeHeight + 20)
             local copyBtn = create('TextButton', {
                 BackgroundColor3 = Theme.CardHover,
                 Text = 'Copy',
@@ -3793,7 +3910,7 @@ function ThorUI:CreateWindow(opts)
             end
             copyBtn.MouseButton1Click:Connect(function()
                 if setclipboard then
-                    setclipboard(el.Code)
+                    pcall(setclipboard, el.Code)
                 end
                 copyBtn.Text = 'Copied'
                 for _, fn in ipairs(el._onCopy) do
@@ -3986,6 +4103,7 @@ function ThorUI:CreateWindow(opts)
                     end)
                 )
             end
+            el:_setInnerHeight(28 + (vpOpts.Height or 220))
             el.Viewport = viewport
             return el
         end
@@ -4005,6 +4123,7 @@ function ThorUI:CreateWindow(opts)
             function el:SetImage(image)
                 img.Image = image
             end
+            el:_setInnerHeight((imgOpts.Title and 28 or 0) + (imgOpts.Height or 160))
             return el
         end
 
@@ -4087,6 +4206,16 @@ function ThorUI:CreateWindow(opts)
                 { Title = groupOpts.Title, Frame = holder, Container = container },
                 { __index = delegateTo(container) }
             )
+            local function syncGroupHeight()
+                local layout = container:FindFirstChildOfClass('UIListLayout')
+                local contentH = layout and layout.AbsoluteContentSize.Y or 0
+                holder.Size = UDim2.new(1, 0, 0, (groupOpts.Title and 28 or 0) + contentH + 22)
+            end
+            local groupLayout = container:FindFirstChildOfClass('UIListLayout')
+            if groupLayout then
+                groupLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(syncGroupHeight)
+            end
+            task.defer(syncGroupHeight)
             function group:Destroy()
                 holder:Destroy()
             end
@@ -4122,6 +4251,7 @@ function ThorUI:CreateWindow(opts)
             function el:SetVideo(url)
                 video.Video = url
             end
+            el:_setInnerHeight(28 + (vidOpts.Height or 200))
             el.VideoFrame = video
             return el
         end
@@ -4381,7 +4511,7 @@ function ThorUI:CreateWindow(opts)
                 y += 44
                 getKeyBtn.MouseButton1Click:Connect(function()
                     if setclipboard then
-                        setclipboard(ks.URL)
+                        pcall(setclipboard, ks.URL)
                     end
                     status.TextColor3 = Theme.Accent
                     status.Text = 'Link get-key tersalin ke clipboard.'
@@ -4686,7 +4816,7 @@ function ThorUI:Discord(opts)
                 Variant = 'Primary',
                 Callback = function()
                     if setclipboard then
-                        setclipboard(invite)
+                        pcall(setclipboard, invite)
                     end
                 end,
             },
@@ -6658,7 +6788,7 @@ function ServiceHelpers.Post(url, data)
 end
 function ServiceHelpers.CopyLink(url, title)
     if setclipboard then
-        setclipboard(url)
+        pcall(setclipboard, url)
     end
     ThorUI:Success(title or 'Link Tersalin', url)
 end
@@ -9231,7 +9361,7 @@ function ServiceDeep.GetJson(url)
 end
 function ServiceDeep.CopyLink(url)
     if setclipboard then
-        setclipboard(url)
+        pcall(setclipboard, url)
         return true
     end
     return false

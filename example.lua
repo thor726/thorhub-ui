@@ -74,7 +74,7 @@ local Window = ThorUI:CreateWindow({
     -- },
 })
 
-Window:Tag({ Title = 'v2.0.0', Icon = 'zap', Color = Color3.fromRGB(255, 215, 0), Radius = 10 })
+Window:Tag({ Title = 'v' .. ThorUI.Version, Icon = 'zap', Color = Color3.fromRGB(255, 215, 0), Radius = 10 })
 Window:CreateTopbarButton('theme-switcher', 'moon', function()
     ThorUI:SetTheme(ThorUI:GetCurrentTheme() == 'ThorHub' and 'Dark' or 'ThorHub')
 end)
@@ -112,7 +112,7 @@ local LockedTab = System:Tab({ Title = 'Premium', Icon = 'crown', Locked = true 
 -- ===== Main =====
 Main:Paragraph({
     Title = 'Selamat datang di ThorHub ⚡',
-    Desc = 'ThorUI v2 — semua fitur WindUI, gaya ThorHub. Coba search di sidebar, resize pojok kanan bawah, RightShift untuk hide/show.',
+    Desc = 'ThorUI v3 — semua fitur UI modern, gaya ThorHub. Coba search di sidebar, resize pojok kanan bawah, RightShift untuk hide/show.',
     Color = 'Gold',
     Buttons = {
         {
