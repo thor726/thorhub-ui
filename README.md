@@ -37,6 +37,12 @@ Main:Toggle({
 Alternatif tanpa loadstring: paste `ThorUI-test-paste.lua` langsung ke
 executor (library + demo lengkap dalam satu file).
 
+### Kalau versi lama masih muncul
+
+Loadstring mengambil file dari raw GitHub, dan executor bisa menyimpan
+cache HttpGet. Kalau badge atau versi lama masih tampil setelah update,
+tutup dan buka lagi executor-nya, lalu jalankan loadstring sekali lagi.
+
 ## Fitur
 
 ### Window
